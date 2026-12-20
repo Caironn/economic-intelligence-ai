@@ -30,6 +30,13 @@ statistical analysis—no forecasting or generated economic values.
   matched-year counts shown for each country pair.
 - Flag statistical outliers with a per-country Tukey IQR rule. These are
   descriptive historical flags, not predictions or causal explanations.
+- Ask the optional Gemini AI Analyst natural-language questions grounded in
+  five fixed World Bank-backed tools: retrieve observations, compare countries,
+  calculate summary statistics and changes, analyze rolling/year-over-year
+  trends, or calculate pairwise correlations.
+- Inspect each AI tool call, its validated arguments, returned observations or
+  calculations, and the World Bank API source link. AI interpretation is
+  labeled separately from source data; arbitrary code execution is not exposed.
 - Expand the raw, normalized observations and download them as CSV.
 - Retain missing values as gaps; the app never fills missing observations with
   zero or fabricates data.
@@ -73,9 +80,42 @@ python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-No API key or other credentials are required. The dashboard fetches current
-observations from the World Bank API and caches successful results for six
-hours per Streamlit process.
+No API key is required for the World Bank dashboard. The optional Gemini AI
+Analyst is disabled without `GEMINI_API_KEY`; the dashboard remains fully
+available. World Bank responses are cached for six hours per Streamlit process.
+
+## Gemini AI Analyst
+
+The analyst uses the stable `gemini-3.5-flash-lite` model through Google's
+Interactions API. Its fixed allowlist contains five read-only functions for
+World Bank observations and the project's existing statistical calculations.
+Function arguments are validated against supported countries, indicators, and
+bounded year ranges. A response is accepted only after at least one tool
+executes; tool calls, results, and source URLs are visible in the dashboard.
+The implementation does not execute model-generated code.
+
+Each question is limited to 1,500 characters, at most five tool calls, 20
+calendar years per request, and 32,000 serialized tool-result characters.
+Gemini is limited to six model rounds with at most 768 output tokens per round.
+Interactions use `store=false` and conversation history is managed for that
+single request. Tool data and the user's question are still sent to Google for
+generation; do not send sensitive information. The model's standard free tier
+currently lists input and output tokens as free, but project quotas vary, and
+Google may use free-tier prompts and responses to improve its products.
+
+Configure `GEMINI_API_KEY` without committing it:
+
+- **Local:** create `.streamlit/secrets.toml` with
+  `GEMINI_API_KEY = "your-key"`. This file is ignored by Git.
+- **Community Cloud:** open the app's settings, choose **Secrets**, and add the
+  same TOML entry. The deployed dashboard can also run without the secret.
+
+Gemini references: [Flash-Lite model and capabilities](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite),
+[Interactions API](https://ai.google.dev/gemini-api/docs/interactions),
+[function calling](https://ai.google.dev/gemini-api/docs/function-calling),
+[free-tier pricing](https://ai.google.dev/gemini-api/docs/pricing), and
+[API key guidance](https://ai.google.dev/gemini-api/docs/api-key). Review
+Google's current terms and limits before using the analyst.
 
 ## Tests
 
@@ -92,9 +132,9 @@ The test suite uses mocked HTTP responses and does not depend on network access.
 2. In [Streamlit Community Cloud](https://share.streamlit.io/), create an app
    from that repository and select `app.py` as the entry point.
 3. Use Python 3.11 or newer and `requirements.txt` for dependency installation.
-4. Deploy. No secrets or credentials are needed.
+4. Deploy. The core dashboard needs no secrets; the optional AI Analyst needs
+   `GEMINI_API_KEY` configured in the app's **Secrets** settings.
 
 ## Project status
 
-Phases 1 and 2 are implemented. The later roadmap phases are planned only and
-are not part of this release.
+Phases 1, 2, and 3 are implemented. Later phases remain planned only.

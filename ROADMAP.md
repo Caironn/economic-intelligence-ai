@@ -8,9 +8,10 @@
    same-year peer comparisons, historical rankings, interactive statistical
    summaries, and per-country IQR anomaly flags. Missing and unequal histories
    remain explicit; this phase uses statistical methods only.
-3. **Phase 3 — AI-assisted economic briefings:** Add optional Gemini-powered
-   explanations of observed indicator changes, grounded in the selected data
-   and clearly separated from source facts.
+3. **Phase 3 — AI-assisted economic briefings (complete):** Provide optional
+   Gemini explanations through fixed, validated World Bank-backed analytical
+   tools. Show tool executions and source links, distinguish interpretation
+   from observed facts, and keep the dashboard available without an API key.
 4. **Phase 4 — Forecasting:** Add validated forecasting methods and uncertainty
    intervals, with backtesting and explicit limits on interpretation.
 5. **Phase 5 — Anomaly detection:** Identify unusual historical movements and
