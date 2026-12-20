@@ -1,11 +1,10 @@
 # Economic Intelligence AI
 
 A lightweight dashboard for exploring historical economic indicators from the
-World Bank. This first release is a transparent data-exploration MVP: it uses
-official observations and descriptive statistics, with no forecasting or
-generated economic values.
+World Bank. It combines official observations with transparent descriptive and
+statistical analysis—no forecasting or generated economic values.
 
-**Live app:** [Add live app URL after deployment](#)  
+**Live app:** [economic-intelligence-ai.streamlit.app](https://economic-intelligence-ai.streamlit.app/)<br>
 **Repository:** [Caironn/economic-intelligence-ai](https://github.com/Caironn/economic-intelligence-ai)<br>
 **Screenshot:** [Add dashboard screenshot](#)
 
@@ -20,6 +19,17 @@ generated economic values.
 - Compare countries using their latest non-missing values and observation years.
 - Inspect summary statistics and first-to-last observed changes. Changes in
   percentage indicators are reported in percentage points.
+- Compare interactive summaries by latest value, mean, median, extrema, or
+  standard deviation.
+- Explore trailing rolling averages and calendar-year-over-year changes. A
+  rolling window requires a complete run of consecutive, non-missing years;
+  year-over-year values only compare adjacent calendar years.
+- Review same-year country comparisons against the peer median and historical
+  within-year rankings.
+- Explore Pearson correlations using only pairwise overlapping years, with
+  matched-year counts shown for each country pair.
+- Flag statistical outliers with a per-country Tukey IQR rule. These are
+  descriptive historical flags, not predictions or causal explanations.
 - Expand the raw, normalized observations and download them as CSV.
 - Retain missing values as gaps; the app never fills missing observations with
   zero or fabricates data.
@@ -86,5 +96,5 @@ The test suite uses mocked HTTP responses and does not depend on network access.
 
 ## Project status
 
-Phase 1 is implemented. See [ROADMAP.md](ROADMAP.md) for the planned future
-phases; they are not part of this release.
+Phases 1 and 2 are implemented. The later roadmap phases are planned only and
+are not part of this release.

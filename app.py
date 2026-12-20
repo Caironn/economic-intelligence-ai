@@ -8,10 +8,16 @@ import pandas as pd
 import streamlit as st
 
 from src.analytics import (
+    calculate_rolling_averages,
     calculate_changes,
+    calculate_year_over_year_changes,
     compare_latest_values,
+    compare_countries_by_year,
+    country_correlation_matrices,
+    detect_iqr_anomalies,
     find_extrema,
     latest_observation,
+    rank_countries_by_year,
     summary_statistics,
 )
 from src.config import (
@@ -20,7 +26,17 @@ from src.config import (
     DEFAULT_INDICATOR,
     INDICATORS,
 )
-from src.visualizations import comparison_chart, historical_chart
+from src.visualizations import (
+    anomaly_scatter_chart,
+    comparison_chart,
+    correlation_heatmap,
+    country_comparison_chart,
+    historical_ranking_chart,
+    historical_chart,
+    rolling_average_chart,
+    summary_statistic_chart,
+    year_over_year_chart,
+)
 from src.world_bank import WorldBankAPIError, fetch_indicator_data
 
 st.set_page_config(
@@ -55,7 +71,7 @@ def _format_value(value: object, unit: str) -> str:
 st.title("Economic Intelligence AI")
 st.caption(
     "Explore official World Bank indicators across selected countries. "
-    "Phase 1 provides transparent historical analysis—no forecasts or synthetic data."
+    "Phase 2 adds statistical comparisons and outlier analysis—no forecasts or synthetic data."
 )
 
 with st.sidebar:
@@ -80,6 +96,29 @@ with st.sidebar:
         max_value=current_year,
         value=(current_year - 19, current_year),
         help="The range is inclusive. Years with missing observations remain missing.",
+    )
+    st.subheader("Statistical options")
+    rolling_window = st.slider(
+        "Rolling-average window (years)",
+        min_value=2,
+        max_value=10,
+        value=3,
+    )
+    correlation_min_periods = st.selectbox(
+        "Minimum overlapping years for correlation",
+        options=[2, 3, 5, 10],
+        index=1,
+    )
+    anomaly_multiplier = st.slider(
+        "Anomaly sensitivity (IQR multiplier)",
+        min_value=1.0,
+        max_value=3.0,
+        value=1.5,
+        step=0.25,
+    )
+    ranking_order = st.selectbox(
+        "Rank comparison",
+        options=["Highest first", "Lowest first"],
     )
     st.caption("Source: World Bank Indicators API v2")
 
@@ -203,6 +242,30 @@ else:
         hide_index=True,
     )
 
+if not statistics.empty and not statistics["n"].isna().all():
+    statistic_labels = {
+        "latest": "Latest value",
+        "mean": "Mean",
+        "median": "Median",
+        "min": "Minimum",
+        "max": "Maximum",
+        "stddev": "Standard deviation",
+    }
+    selected_statistic = st.selectbox(
+        "Interactive statistic to compare",
+        options=list(statistic_labels),
+        format_func=lambda metric: statistic_labels[metric],
+    )
+    st.plotly_chart(
+        summary_statistic_chart(
+            statistics,
+            selected_statistic,
+            statistic_labels[selected_statistic],
+            indicator.unit,
+        ),
+        width="stretch",
+    )
+
 changes = calculate_changes(data, is_percentage=indicator.is_percentage)
 if not changes.empty:
     unit_label = "percentage points" if indicator.is_percentage else indicator.unit
@@ -234,6 +297,190 @@ if not changes.empty:
         width="stretch",
         hide_index=True,
     )
+
+rolling_tab, comparison_tab, correlation_tab, anomaly_tab = st.tabs(
+    ["Rolling & year-over-year", "Country comparison & rankings", "Correlation", "Anomalies"]
+)
+
+with rolling_tab:
+    rolling_data = calculate_rolling_averages(data, window=rolling_window)
+    st.caption(
+        f"Rolling averages require {rolling_window} consecutive calendar years "
+        "with an observation in every year; missing years are not bridged."
+    )
+    st.plotly_chart(
+        rolling_average_chart(
+            rolling_data, indicator.name, indicator.unit, rolling_window
+        ),
+        width="stretch",
+    )
+
+    year_over_year = calculate_year_over_year_changes(
+        data, is_percentage=indicator.is_percentage
+    )
+    yoy_unit = "percentage points" if indicator.is_percentage else indicator.unit
+    st.caption(
+        "Year-over-year values compare with the prior calendar year only. "
+        f"Absolute changes use {yoy_unit}; missing years remain unavailable."
+    )
+    available_yoy = year_over_year.dropna(subset=["absolute_change"])
+    if available_yoy.empty:
+        st.info("No consecutive calendar years have two available observations.")
+    else:
+        st.plotly_chart(
+            year_over_year_chart(year_over_year, indicator.name, yoy_unit),
+            width="stretch",
+        )
+        st.dataframe(
+            available_yoy[
+                [
+                    "country",
+                    "year",
+                    "value",
+                    "previous_year_value",
+                    "absolute_change",
+                    "change_unit",
+                    "relative_change_pct",
+                ]
+            ].rename(
+                columns={
+                    "country": "Country",
+                    "year": "Year",
+                    "value": "Observed value",
+                    "previous_year_value": "Prior-year value",
+                    "absolute_change": "Absolute change",
+                    "change_unit": "Unit",
+                    "relative_change_pct": "Relative change (%)",
+                }
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+
+with comparison_tab:
+    descending = ranking_order == "Highest first"
+    ranks = rank_countries_by_year(data, ascending=not descending)
+    if ranks.empty:
+        st.info("No non-missing observations are available for rankings.")
+    else:
+        st.caption(
+            f"Rank 1 is the {'highest' if descending else 'lowest'} observed value. "
+            "Each year's ranking includes only countries with an observation that year."
+        )
+        st.plotly_chart(
+            historical_ranking_chart(ranks, indicator.name),
+            width="stretch",
+        )
+        available_years = sorted(int(year) for year in available_data["year"].unique())
+        comparison_year = st.select_slider(
+            "Same-year country comparison",
+            options=available_years,
+            value=available_years[-1],
+        )
+        peer_comparison = compare_countries_by_year(
+            data,
+            comparison_year,
+            is_percentage=indicator.is_percentage,
+            ascending=not descending,
+        )
+        if peer_comparison.empty:
+            st.info(f"No country observations are available for {comparison_year}.")
+        else:
+            st.caption(
+                "Peer differences use that calendar year's median; rate-indicator "
+                "differences are expressed in percentage points."
+            )
+            st.plotly_chart(
+                country_comparison_chart(
+                    peer_comparison, indicator.name, indicator.unit
+                ),
+                width="stretch",
+            )
+            st.dataframe(
+                peer_comparison.drop(columns=["country_code"]).rename(
+                    columns={
+                        "country": "Country",
+                        "year": "Year",
+                        "value": "Value",
+                        "rank": "Rank",
+                        "peer_median": "Peer median",
+                        "difference_from_median": "Difference from median",
+                        "difference_unit": "Unit",
+                        "relative_difference_pct": "Relative difference (%)",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+
+with correlation_tab:
+    correlations, overlap_counts = country_correlation_matrices(
+        data, min_periods=correlation_min_periods
+    )
+    if correlations.shape[1] < 2:
+        st.info("Select at least two countries to compare their historical correlation.")
+    else:
+        st.caption(
+            "Pearson correlations use pairwise complete observations from matching "
+            f"calendar years and require at least {correlation_min_periods} overlaps. "
+            "Hover a cell to see the matched-year count."
+        )
+        st.plotly_chart(
+            correlation_heatmap(correlations, overlap_counts),
+            width="stretch",
+        )
+        st.dataframe(
+            overlap_counts.rename_axis("Country").reset_index(),
+            width="stretch",
+            hide_index=True,
+        )
+
+with anomaly_tab:
+    anomalies = detect_iqr_anomalies(
+        data,
+        multiplier=anomaly_multiplier,
+        min_observations=5,
+    )
+    assessed = anomalies["is_anomaly"].notna().any()
+    st.caption(
+        f"Exploratory Tukey IQR fences ({anomaly_multiplier:g} × IQR), calculated "
+        "separately for each country over this selected period. At least five "
+        "non-missing observations are needed; flags are not forecasts or causal claims."
+    )
+    if not assessed:
+        st.info("There are not enough observations per country to assess outliers.")
+    else:
+        st.plotly_chart(
+            anomaly_scatter_chart(anomalies, indicator.name),
+            width="stretch",
+        )
+        flagged = anomalies.loc[anomalies["is_anomaly"].fillna(False)]
+        if flagged.empty:
+            st.info("No observations fall outside the selected IQR fences.")
+        else:
+            st.dataframe(
+                flagged[
+                    [
+                        "country",
+                        "year",
+                        "value",
+                        "lower_bound",
+                        "upper_bound",
+                        "baseline_n",
+                    ]
+                ].rename(
+                    columns={
+                        "country": "Country",
+                        "year": "Year",
+                        "value": "Observed value",
+                        "lower_bound": "Lower IQR fence",
+                        "upper_bound": "Upper IQR fence",
+                        "baseline_n": "Baseline observations",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+            )
 
 with st.expander("Raw World Bank observations"):
     st.dataframe(data, width="stretch", hide_index=True)

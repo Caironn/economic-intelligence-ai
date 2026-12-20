@@ -1,10 +1,13 @@
 # Roadmap
 
-1. **Phase 1 — Data foundation and dashboard (current):** Fetch World Bank
+1. **Phase 1 — Data foundation and dashboard (complete):** Fetch World Bank
    indicators, validate and cache responses, explore historical trends, compare
    countries, summarize observations, and export raw data.
-2. **Phase 2 — Broader data coverage:** Add more public economic indicators and
-   sources, with clear source attribution and comparable metadata.
+2. **Phase 2 — Statistical analysis (current):** Add consecutive-year rolling
+   averages and year-over-year changes, overlapping-year correlation analysis,
+   same-year peer comparisons, historical rankings, interactive statistical
+   summaries, and per-country IQR anomaly flags. Missing and unequal histories
+   remain explicit; this phase uses statistical methods only.
 3. **Phase 3 — AI-assisted economic briefings:** Add optional Gemini-powered
    explanations of observed indicator changes, grounded in the selected data
    and clearly separated from source facts.
