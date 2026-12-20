@@ -6,7 +6,7 @@ official observations and descriptive statistics, with no forecasting or
 generated economic values.
 
 **Live app:** [Add live app URL after deployment](#)  
-**Repository:** [Add GitHub repository URL](#)  
+**Repository:** [Caironn/economic-intelligence-ai](https://github.com/Caironn/economic-intelligence-ai)<br>
 **Screenshot:** [Add dashboard screenshot](#)
 
 ## Features
