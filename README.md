@@ -6,10 +6,14 @@ statistical analysis—no forecasting or generated economic values.
 
 **Live app:** [economic-intelligence-ai.streamlit.app](https://economic-intelligence-ai.streamlit.app/)<br>
 **Repository:** [Caironn/economic-intelligence-ai](https://github.com/Caironn/economic-intelligence-ai)<br>
-**Screenshot:** [Add dashboard screenshot](#)
+**Dashboard screenshot:**
+
+![Economic Intelligence AI dashboard with live World Bank data and the optional AI Analyst near the top](assets/dashboard.png)
 
 ## Features
 
+- Get a beginner-friendly reading guide and plain-language help beside each
+  setting and analysis section.
 - Select Sweden, Norway, Denmark, Finland, Germany, the United Kingdom, and the
   United States; Sweden, Germany, and the United States are selected by default.
 - Explore GDP growth, consumer-price inflation, unemployment, or GDP per capita.
@@ -34,6 +38,8 @@ statistical analysis—no forecasting or generated economic values.
   five fixed World Bank-backed tools: retrieve observations, compare countries,
   calculate summary statistics and changes, analyze rolling/year-over-year
   trends, or calculate pairwise correlations.
+- Find the optional AI Analyst near the top of the dashboard, with clear setup
+  instructions when no Gemini key is configured.
 - Inspect each AI tool call, its validated arguments, returned observations or
   calculations, and the World Bank API source link. AI interpretation is
   labeled separately from source data; arbitrary code execution is not exposed.
