@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import json
+from dataclasses import dataclass
+from typing import Any
 
 import pandas as pd
 import pytest
-import requests
 
+from src import gemini_analyst
 from src.config import COUNTRIES
 from src.gemini_analyst import (
     GEMINI_MODEL,
@@ -17,38 +18,51 @@ from src.gemini_analyst import (
 )
 
 INDICATOR = "NY.GDP.MKTP.KD.ZG"
+TEST_API_KEY = "not-a-real-test-key"
+
+
+@dataclass
+class FakeCall:
+    name: str
+    args: Any
+
+
+class FakeContent:
+    def __init__(self, parts):
+        self.parts = parts
+
+    def model_dump(self, *, mode, by_alias, exclude_none):
+        assert (mode, by_alias, exclude_none) == ("json", True, True)
+        return {"role": "model", "parts": self.parts}
 
 
 class FakeResponse:
-    def __init__(self, payload, status_code=200):
-        self.payload = payload
-        self.status_code = status_code
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            error = requests.HTTPError(f"HTTP {self.status_code}")
-            error.response = self
-            raise error
-
-    def json(self):
-        if isinstance(self.payload, Exception):
-            raise self.payload
-        return self.payload
+    def __init__(self, *, calls=(), text=None, content=None):
+        self.function_calls = list(calls)
+        self.text = text
+        self.candidates = (
+            [type("Candidate", (), {"content": FakeContent(content or [])})()]
+            if calls
+            else []
+        )
 
 
-class FakeSession:
+class FakeModel:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
 
-    def post(self, url, *, headers, json, timeout):
-        self.calls.append(
-            {"url": url, "headers": headers, "json": json, "timeout": timeout}
-        )
+    def generate_content(self, **kwargs):
+        self.calls.append(kwargs)
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
         return response
+
+
+class FakeClient:
+    def __init__(self, responses):
+        self.models = FakeModel(responses)
 
 
 def fake_world_bank_data(country_codes, indicator_code, start_year, end_year):
@@ -69,16 +83,11 @@ def fake_world_bank_data(country_codes, indicator_code, start_year, end_year):
     )
 
 
-def function_call(name, arguments, call_id="call-1"):
-    return {
-        "type": "function_call",
-        "id": call_id,
-        "name": name,
-        "arguments": arguments,
-    }
+def function_call(name, arguments):
+    return FakeCall(name=name, args=arguments)
 
 
-def valid_statistics_arguments():
+def statistics_arguments():
     return {
         "country_codes": ["SWE", "DEU"],
         "indicator_code": INDICATOR,
@@ -87,7 +96,11 @@ def valid_statistics_arguments():
     }
 
 
-def test_tool_declarations_are_fixed_to_the_five_read_only_functions():
+def content_parts(response):
+    return response.candidates[0].content.parts
+
+
+def test_tool_declarations_use_genai_schema_for_only_fixed_read_only_functions():
     declarations = get_function_declarations()
 
     assert [tool["name"] for tool in declarations] == [
@@ -97,45 +110,33 @@ def test_tool_declarations_are_fixed_to_the_five_read_only_functions():
         "analyze_trends",
         "calculate_correlations",
     ]
-    assert all(tool["type"] == "function" for tool in declarations)
-    assert all(tool["parameters"]["type"] == "object" for tool in declarations)
-
-
-def test_stateless_function_call_flow_is_grounded_and_visible():
-    tool_args = valid_statistics_arguments()
-    session = FakeSession(
-        [
-            FakeResponse(
-                {"steps": [function_call("calculate_statistics", tool_args)]}
-            ),
-            FakeResponse(
-                {
-                    "steps": [
-                        {
-                            "type": "model_output",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": "GDP growth recovered in 2021.",
-                                }
-                            ],
-                        }
-                    ]
-                }
-            ),
-        ]
+    assert all("type" not in tool for tool in declarations)
+    assert all(tool["parameters"]["type"] == "OBJECT" for tool in declarations)
+    assert all(
+        prop["type"] in {"ARRAY", "INTEGER", "STRING"}
+        for tool in declarations
+        for prop in tool["parameters"]["properties"].values()
     )
+
+
+def test_generate_content_multi_round_flow_sends_model_and_function_response():
+    args = statistics_arguments()
+    model_response = FakeResponse(
+        calls=[function_call("calculate_statistics", args)],
+        content=[{"function_call": {"name": "calculate_statistics", "args": args}}],
+    )
+    client = FakeClient([model_response, FakeResponse(text="GDP growth recovered in 2021.")])
     fetches = []
 
-    def fetcher(*args):
-        fetches.append(args)
-        return fake_world_bank_data(*args)
+    def fetcher(*fetch_args):
+        fetches.append(fetch_args)
+        return fake_world_bank_data(*fetch_args)
 
     result = run_gemini_analyst(
         "Compare Sweden and Germany's recovery.",
-        "not-a-real-test-key",
+        TEST_API_KEY,
         data_fetcher=fetcher,
-        session=session,
+        client=client,
         dashboard_context={
             "country_codes": ["SWE", "DEU"],
             "indicator_code": INDICATOR,
@@ -151,40 +152,42 @@ def test_stateless_function_call_flow_is_grounded_and_visible():
     assert result.tool_executions[0].result["source"]["label"] == (
         "World Bank Indicators API v2"
     )
-    assert "statistics" in result.tool_executions[0].result
     assert len(fetches) == 1
 
-    first_request, second_request = [call["json"] for call in session.calls]
-    assert first_request["model"] == GEMINI_MODEL
-    assert first_request["store"] is False
-    assert first_request["generation_config"]["max_output_tokens"] == 768
-    assert first_request["input"].startswith("Current dashboard controls")
-    assert second_request["store"] is False
-    assert "api-key" not in json.dumps(first_request).lower()
-    assert all(
-        call["headers"]["x-goog-api-key"] == "not-a-real-test-key"
-        for call in session.calls
+    first, second = client.models.calls
+    assert first["model"] == GEMINI_MODEL
+    assert first["contents"][0].startswith("Current dashboard controls")
+    config = first["config"].model_dump(mode="json", exclude_none=True)
+    assert config["system_instruction"] == gemini_analyst.SYSTEM_INSTRUCTION
+    assert config["temperature"] == 0.2
+    assert config["max_output_tokens"] == 512
+    assert [tool["name"] for tool in config["tools"][0]["function_declarations"]] == [
+        tool["name"] for tool in get_function_declarations()
+    ]
+    assert second["contents"][0] == first["contents"][0]
+    assert second["contents"][1] == {
+        "role": "model",
+        "parts": [
+            {"function_call": {"name": "calculate_statistics", "args": args}}
+        ],
+    }
+    function_response = second["contents"][2]
+    assert function_response["role"] == "user"
+    assert function_response["parts"][0]["function_response"]["name"] == (
+        "calculate_statistics"
     )
-
-    history = second_request["input"]
-    assert history[0]["type"] == "user_input"
-    assert history[1]["type"] == "function_call"
-    function_result = history[2]
-    assert function_result["type"] == "function_result"
-    assert function_result["call_id"] == "call-1"
-    returned_result = json.loads(function_result["result"][0]["text"])
+    returned_result = function_response["parts"][0]["function_response"]["response"][
+        "result"
+    ]
     assert returned_result["source"]["url"].startswith(
         "https://api.worldbank.org/v2/"
     )
-    assert [tool["name"] for tool in second_request["tools"]] == [
-        tool["name"] for tool in first_request["tools"]
-    ]
 
 
 @pytest.mark.parametrize(
     ("name", "arguments", "expected_key"),
     [
-        ("get_indicator_data", valid_statistics_arguments(), "observations"),
+        ("get_indicator_data", statistics_arguments(), "observations"),
         (
             "compare_countries",
             {
@@ -194,19 +197,15 @@ def test_stateless_function_call_flow_is_grounded_and_visible():
             },
             "comparison",
         ),
-        (
-            "calculate_statistics",
-            valid_statistics_arguments(),
-            "first_to_last_changes",
-        ),
+        ("calculate_statistics", statistics_arguments(), "first_to_last_changes"),
         (
             "analyze_trends",
-            {**valid_statistics_arguments(), "rolling_window": 2},
+            {**statistics_arguments(), "rolling_window": 2},
             "recent_trends",
         ),
         (
             "calculate_correlations",
-            {**valid_statistics_arguments(), "min_periods": 2},
+            {**statistics_arguments(), "min_periods": 2},
             "pairwise_correlations",
         ),
     ],
@@ -214,30 +213,25 @@ def test_stateless_function_call_flow_is_grounded_and_visible():
 def test_each_allowlisted_function_returns_world_bank_backed_results(
     name, arguments, expected_key
 ):
-    session = FakeSession(
+    client = FakeClient(
         [
-            FakeResponse({"steps": [function_call(name, arguments)]}),
             FakeResponse(
-                {
-                    "steps": [
-                        {
-                            "type": "model_output",
-                            "content": [{"type": "text", "text": "Based on the data."}],
-                        }
-                    ]
-                }
+                calls=[function_call(name, arguments)],
+                content=[{"function_call": {"name": name, "args": arguments}}],
             ),
+            FakeResponse(text="Based on the data."),
         ]
     )
 
     response = run_gemini_analyst(
         "Analyze the selected economic data.",
-        "not-a-real-test-key",
+        TEST_API_KEY,
         data_fetcher=fake_world_bank_data,
-        session=session,
+        client=client,
     )
-    result_step = session.calls[1]["json"]["input"][-1]
-    tool_result = json.loads(result_step["result"][0]["text"])
+    tool_result = client.models.calls[1]["contents"][2]["parts"][0][
+        "function_response"
+    ]["response"]["result"]
 
     assert response.tool_executions[0].name == name
     assert expected_key in tool_result
@@ -253,86 +247,80 @@ def test_each_allowlisted_function_returns_world_bank_backed_results(
 
 
 def test_unknown_tool_and_extra_arguments_are_rejected_before_fetching():
-    session = FakeSession(
+    fetches = []
+    client = FakeClient(
         [
             FakeResponse(
-                {"steps": [function_call("execute_python", {"code": "print(1)"})]}
+                calls=[function_call("execute_python", {"code": "print(1)"})],
+                content=[{"function_call": {"name": "execute_python"}}],
             )
         ]
     )
-    fetches = []
-
     with pytest.raises(GeminiAnalystError, match="outside the allowed tool list"):
         run_gemini_analyst(
             "Run some code.",
-            "not-a-real-test-key",
+            TEST_API_KEY,
             data_fetcher=lambda *args: fetches.append(args),
-            session=session,
+            client=client,
         )
-    assert fetches == []
+    assert not fetches
 
-    extra_args = {**valid_statistics_arguments(), "query": "anything"}
-    session = FakeSession(
+    extra_args = {**statistics_arguments(), "query": "anything"}
+    client = FakeClient(
         [
             FakeResponse(
-                {"steps": [function_call("calculate_statistics", extra_args)]}
+                calls=[function_call("calculate_statistics", extra_args)],
+                content=[{"function_call": {"name": "calculate_statistics"}}],
             )
         ]
     )
     with pytest.raises(GeminiAnalystError, match="exactly"):
         run_gemini_analyst(
             "Calculate statistics.",
-            "not-a-real-test-key",
+            TEST_API_KEY,
             data_fetcher=lambda *args: fetches.append(args),
-            session=session,
+            client=client,
         )
-    assert fetches == []
+    assert not fetches
 
 
 def test_tool_call_and_year_range_limits_are_enforced():
-    too_many_calls = [
-        function_call(
-            "calculate_statistics",
-            valid_statistics_arguments(),
-            call_id=f"call-{index}",
-        )
-        for index in range(MAX_TOOL_CALLS + 1)
+    too_many = [
+        function_call("calculate_statistics", statistics_arguments())
+        for _ in range(MAX_TOOL_CALLS + 1)
     ]
-    session = FakeSession([FakeResponse({"steps": too_many_calls})])
+    client = FakeClient([FakeResponse(calls=too_many, content=[{"function_call": {}}])])
     fetches = []
     with pytest.raises(GeminiAnalystError, match="limited to"):
         run_gemini_analyst(
             "Run tools.",
-            "not-a-real-test-key",
+            TEST_API_KEY,
             data_fetcher=lambda *args: fetches.append(args),
-            session=session,
+            client=client,
         )
-    assert fetches == []
+    assert not fetches
 
-    long_range_args = {
-        **valid_statistics_arguments(),
+    long_range = {
+        **statistics_arguments(),
         "start_year": 1960,
         "end_year": 1980,
     }
-    session = FakeSession(
+    client = FakeClient(
         [
             FakeResponse(
-                {
-                    "steps": [
-                        function_call("calculate_statistics", long_range_args)
-                    ]
-                }
+                calls=[function_call("calculate_statistics", long_range)],
+                content=[{"function_call": {}}],
             )
         ]
     )
     with pytest.raises(GeminiAnalystError, match="limited to 20"):
         run_gemini_analyst(
             "Calculate a long history.",
-            "not-a-real-test-key",
+            TEST_API_KEY,
             data_fetcher=lambda *args: fetches.append(args),
-            session=session,
+            client=client,
         )
-    assert fetches == []
+    assert not fetches
 
 
 def test_total_tool_result_size_is_bounded():
@@ -343,10 +331,10 @@ def test_total_tool_result_size_is_bounded():
         "end_year": 2026,
     }
     calls = [
-        function_call("get_indicator_data", arguments, call_id=f"call-{index}")
-        for index in range(MAX_TOOL_CALLS)
+        function_call("get_indicator_data", arguments)
+        for _ in range(MAX_TOOL_CALLS)
     ]
-    session = FakeSession([FakeResponse({"steps": calls})])
+    client = FakeClient([FakeResponse(calls=calls, content=[{"function_call": {}}])])
     fetches = []
 
     def fetcher(country_codes, indicator_code, start_year, end_year):
@@ -369,9 +357,9 @@ def test_total_tool_result_size_is_bounded():
     with pytest.raises(GeminiAnalystError, match="total tool-result size limit"):
         run_gemini_analyst(
             "Return a lot of observations.",
-            "not-a-real-test-key",
+            TEST_API_KEY,
             data_fetcher=fetcher,
-            session=session,
+            client=client,
         )
     assert len(fetches) == 1
 
@@ -381,16 +369,15 @@ def test_mismatching_world_bank_metadata_is_rejected():
         [("SWE", "Germany", INDICATOR, 2021, 2.0)],
         columns=["country_code", "country", "indicator_code", "year", "value"],
     )
-    session = FakeSession(
+    client = FakeClient(
         [
             FakeResponse(
-                {
-                    "steps": [
-                        function_call(
-                            "get_indicator_data", valid_statistics_arguments()
-                        )
-                    ]
-                }
+                calls=[
+                    function_call(
+                        "get_indicator_data", statistics_arguments()
+                    )
+                ],
+                content=[{"function_call": {}}],
             )
         ]
     )
@@ -398,9 +385,9 @@ def test_mismatching_world_bank_metadata_is_rejected():
     with pytest.raises(GeminiAnalystError, match="mismatching country metadata"):
         run_gemini_analyst(
             "Fetch data.",
-            "not-a-real-test-key",
+            TEST_API_KEY,
             data_fetcher=lambda *args: invalid_data,
-            session=session,
+            client=client,
         )
 
 
@@ -410,33 +397,78 @@ def test_no_key_and_no_tool_response_fail_closed_without_network():
     assert get_gemini_api_key({"GEMINI_API_KEY": "  "}) is None
     assert get_gemini_api_key({"GEMINI_API_KEY": "  local-test  "}) == "local-test"
 
-    session = FakeSession([])
     with pytest.raises(GeminiAnalystError, match="not configured"):
-        run_gemini_analyst("What happened?", None, session=session)
-    assert session.calls == []
+        run_gemini_analyst("What happened?", None)
 
-    session = FakeSession([FakeResponse({"steps": [{"type": "model_output"}], "output_text": "Unsupported claim."})])
+    client = FakeClient([FakeResponse(text="Unsupported claim.")])
     with pytest.raises(GeminiAnalystError, match="no analytical tool results"):
         run_gemini_analyst(
             "Make a claim without using data.",
-            "not-a-real-test-key",
-            session=session,
+            TEST_API_KEY,
+            client=client,
         )
 
 
-@pytest.mark.parametrize(
-    ("response", "error"),
-    [
-        (requests.Timeout("timeout"), "timed out"),
-        (FakeResponse({"error": "no steps"}), "malformed interaction"),
-        (FakeResponse(ValueError("invalid JSON")), "invalid JSON"),
-        (FakeResponse({"message": "quota"}, status_code=429), "quota"),
-    ],
-)
-def test_gemini_timeout_http_and_malformed_response_errors(response, error):
-    with pytest.raises(GeminiAnalystError, match=error):
+def test_sdk_provider_error_exposes_diagnostic_but_redacts_credentials():
+    class FakeProviderError(Exception):
+        code = 400
+        status = "INVALID_ARGUMENT"
+        message = f"Invalid tool schema; key={TEST_API_KEY}"
+
+    client = FakeClient([FakeProviderError("provider detail")])
+    with pytest.raises(GeminiAnalystError) as error:
         run_gemini_analyst(
-            "Please analyze this.",
-            "not-a-real-test-key",
-            session=FakeSession([response]),
+            "Analyze this.",
+            TEST_API_KEY,
+            client=client,
+        )
+    message = str(error.value)
+    assert "HTTP 400" in message
+    assert "INVALID_ARGUMENT" in message or "Invalid tool schema" in message
+    assert "[redacted API key]" in message
+    assert TEST_API_KEY not in message
+
+
+def test_sdk_client_configuration_uses_timeout_and_single_attempt(monkeypatch):
+    client = FakeClient([FakeResponse(text="Answer after verified data.")])
+    captured = {}
+
+    class ClientFactory:
+        def __new__(cls, *, api_key, http_options):
+            captured["api_key"] = api_key
+            captured["http_options"] = http_options
+            return ClientContext(client)
+
+    class ClientContext:
+        def __init__(self, sdk_client):
+            self.sdk_client = sdk_client
+
+        def __enter__(self):
+            return self.sdk_client
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setattr(gemini_analyst.genai, "Client", ClientFactory)
+    with pytest.raises(GeminiAnalystError, match="no analytical tool results"):
+        run_gemini_analyst("Analyze this.", TEST_API_KEY, data_fetcher=fake_world_bank_data)
+
+    assert captured["api_key"] == TEST_API_KEY
+    http_options = captured["http_options"].model_dump(mode="python", exclude_none=True)
+    assert http_options["timeout"] == gemini_analyst.GEMINI_TIMEOUT_SECONDS * 1000
+    assert http_options["retry_options"]["attempts"] == 1
+
+
+def test_malformed_function_call_content_is_reported():
+    class NoContentResponse:
+        function_calls = [function_call("calculate_statistics", statistics_arguments())]
+        candidates = []
+
+    client = FakeClient([NoContentResponse()])
+    with pytest.raises(GeminiAnalystError, match="without candidate content"):
+        run_gemini_analyst(
+            "Analyze this.",
+            TEST_API_KEY,
+            data_fetcher=fake_world_bank_data,
+            client=client,
         )

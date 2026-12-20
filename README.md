@@ -93,21 +93,22 @@ available. World Bank responses are cached for six hours per Streamlit process.
 ## Gemini AI Analyst
 
 The analyst uses the stable `gemini-3.5-flash-lite` model through Google's
-Interactions API. Its fixed allowlist contains five read-only functions for
-World Bank observations and the project's existing statistical calculations.
-Function arguments are validated against supported countries, indicators, and
-bounded year ranges. A response is accepted only after at least one tool
-executes; tool calls, results, and source URLs are visible in the dashboard.
-The implementation does not execute model-generated code.
+official `google-genai` SDK and GenerateContent API. Its fixed allowlist contains
+five read-only functions for World Bank observations and the project's existing
+statistical calculations. Function arguments are validated against supported
+countries, indicators, and bounded year ranges. A response is accepted only
+after at least one tool executes; tool calls, results, and source URLs are
+visible in the dashboard. The implementation does not execute model-generated
+code.
 
 Each question is limited to 1,500 characters, at most five tool calls, 20
-calendar years per request, and 32,000 serialized tool-result characters.
-Gemini is limited to six model rounds with at most 768 output tokens per round.
-Interactions use `store=false` and conversation history is managed for that
-single request. Tool data and the user's question are still sent to Google for
-generation; do not send sensitive information. The model's standard free tier
-currently lists input and output tokens as free, but project quotas vary, and
-Google may use free-tier prompts and responses to improve its products.
+calendar years per request, and 32,000 serialized tool-result characters. The
+SDK request has a 30-second timeout, one attempt, at most six model rounds, and
+512 output tokens per round. Conversation history is kept for the single
+question and is not saved by this app. Tool data and the user's question are
+sent to Google for generation; do not send sensitive information. Google's
+data-use terms and quotas depend on account and service settings, so review
+the current API terms and pricing before use.
 
 Configure `GEMINI_API_KEY` without committing it:
 
@@ -117,11 +118,11 @@ Configure `GEMINI_API_KEY` without committing it:
   same TOML entry. The deployed dashboard can also run without the secret.
 
 Gemini references: [Flash-Lite model and capabilities](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite),
-[Interactions API](https://ai.google.dev/gemini-api/docs/interactions),
+[GenerateContent API](https://ai.google.dev/api/generate-content),
+[Google Gen AI SDK for Python](https://googleapis.github.io/python-genai/),
 [function calling](https://ai.google.dev/gemini-api/docs/function-calling),
-[free-tier pricing](https://ai.google.dev/gemini-api/docs/pricing), and
-[API key guidance](https://ai.google.dev/gemini-api/docs/api-key). Review
-Google's current terms and limits before using the analyst.
+[pricing and data use](https://ai.google.dev/gemini-api/docs/pricing), and
+[API key guidance](https://ai.google.dev/gemini-api/docs/api-key).
 
 ## Tests
 
